@@ -118,3 +118,22 @@ func addConfigHeadersToAttrs(headers map[string]string, attrs map[string]string)
 		attrs["header:"+key] = val
 	}
 }
+
+func configAuthLabel(label string, fallback string) string {
+	if trimmed := strings.TrimSpace(label); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func addConfigProviderMeta(attrs map[string]string, providerKey string, note string) {
+	if attrs == nil {
+		return
+	}
+	if trimmedProvider := strings.TrimSpace(providerKey); trimmedProvider != "" {
+		attrs["provider_key"] = trimmedProvider
+	}
+	if trimmedNote := strings.TrimSpace(note); trimmedNote != "" {
+		attrs["note"] = trimmedNote
+	}
+}

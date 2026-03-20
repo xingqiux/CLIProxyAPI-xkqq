@@ -6,6 +6,7 @@ package usage
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,8 +74,13 @@ type RequestStatistics struct {
 	tokensByHour   map[int]int64
 }
 
-// apiStats holds aggregated metrics for a single API key.
+// apiStats holds aggregated metrics for a single upstream auth/provider instance.
 type apiStats struct {
+	AuthID        string
+	AuthLabel     string
+	Provider      string
+	ProviderKey   string
+	ClientAPIKeys map[string]struct{}
 	TotalRequests int64
 	TotalTokens   int64
 	Models        map[string]*modelStats
@@ -89,11 +95,16 @@ type modelStats struct {
 
 // RequestDetail stores the timestamp and token usage for a single request.
 type RequestDetail struct {
-	Timestamp time.Time  `json:"timestamp"`
-	Source    string     `json:"source"`
-	AuthIndex string     `json:"auth_index"`
-	Tokens    TokenStats `json:"tokens"`
-	Failed    bool       `json:"failed"`
+	Timestamp    time.Time  `json:"timestamp"`
+	Source       string     `json:"source"`
+	AuthID       string     `json:"auth_id,omitempty"`
+	AuthIndex    string     `json:"auth_index"`
+	AuthLabel    string     `json:"auth_label,omitempty"`
+	Provider     string     `json:"provider,omitempty"`
+	ProviderKey  string     `json:"provider_key,omitempty"`
+	ClientAPIKey string     `json:"client_api_key,omitempty"`
+	Tokens       TokenStats `json:"tokens"`
+	Failed       bool       `json:"failed"`
 }
 
 // TokenStats captures the token usage breakdown for a request.
@@ -120,8 +131,13 @@ type StatisticsSnapshot struct {
 	TokensByHour   map[string]int64 `json:"tokens_by_hour"`
 }
 
-// APISnapshot summarises metrics for a single API key.
+// APISnapshot summarises metrics for a single upstream auth/provider instance.
 type APISnapshot struct {
+	AuthID        string                   `json:"auth_id,omitempty"`
+	AuthLabel     string                   `json:"auth_label,omitempty"`
+	Provider      string                   `json:"provider,omitempty"`
+	ProviderKey   string                   `json:"provider_key,omitempty"`
+	ClientAPIKeys []string                 `json:"client_api_keys,omitempty"`
 	TotalRequests int64                    `json:"total_requests"`
 	TotalTokens   int64                    `json:"total_tokens"`
 	Models        map[string]ModelSnapshot `json:"models"`
@@ -164,10 +180,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 	}
 	detail := normaliseDetail(record.Detail)
 	totalTokens := detail.TotalTokens
-	statsKey := record.APIKey
-	if statsKey == "" {
-		statsKey = resolveAPIIdentifier(ctx, record)
-	}
+	statsKey := resolveStatsKey(ctx, record)
 	failed := record.Failed
 	if !failed {
 		failed = !resolveSuccess(ctx)
@@ -193,21 +206,78 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 
 	stats, ok := s.apis[statsKey]
 	if !ok {
-		stats = &apiStats{Models: make(map[string]*modelStats)}
+		stats = &apiStats{
+			ClientAPIKeys: make(map[string]struct{}),
+			Models:        make(map[string]*modelStats),
+		}
 		s.apis[statsKey] = stats
 	}
+	s.applyRecordMeta(stats, record)
 	s.updateAPIStats(stats, modelName, RequestDetail{
-		Timestamp: timestamp,
-		Source:    record.Source,
-		AuthIndex: record.AuthIndex,
-		Tokens:    detail,
-		Failed:    failed,
+		Timestamp:    timestamp,
+		Source:       record.Source,
+		AuthID:       record.AuthID,
+		AuthIndex:    record.AuthIndex,
+		AuthLabel:    record.AuthLabel,
+		Provider:     record.Provider,
+		ProviderKey:  record.ProviderKey,
+		ClientAPIKey: clientAPIKeyFromRecord(record),
+		Tokens:       detail,
+		Failed:       failed,
 	})
 
 	s.requestsByDay[dayKey]++
 	s.requestsByHour[hourKey]++
 	s.tokensByDay[dayKey] += totalTokens
 	s.tokensByHour[hourKey] += totalTokens
+}
+
+func (s *RequestStatistics) applyRecordMeta(stats *apiStats, record coreusage.Record) {
+	if stats == nil {
+		return
+	}
+	if authID := strings.TrimSpace(record.AuthID); authID != "" {
+		stats.AuthID = authID
+	}
+	if authLabel := strings.TrimSpace(record.AuthLabel); authLabel != "" {
+		stats.AuthLabel = authLabel
+	}
+	if provider := strings.TrimSpace(record.Provider); provider != "" {
+		stats.Provider = provider
+	}
+	if providerKey := strings.TrimSpace(record.ProviderKey); providerKey != "" {
+		stats.ProviderKey = providerKey
+	}
+	if clientAPIKey := clientAPIKeyFromRecord(record); clientAPIKey != "" {
+		if stats.ClientAPIKeys == nil {
+			stats.ClientAPIKeys = make(map[string]struct{})
+		}
+		stats.ClientAPIKeys[clientAPIKey] = struct{}{}
+	}
+}
+
+func (s *RequestStatistics) applyDetailMeta(stats *apiStats, detail RequestDetail) {
+	if stats == nil {
+		return
+	}
+	if authID := strings.TrimSpace(detail.AuthID); authID != "" {
+		stats.AuthID = authID
+	}
+	if authLabel := strings.TrimSpace(detail.AuthLabel); authLabel != "" {
+		stats.AuthLabel = authLabel
+	}
+	if provider := strings.TrimSpace(detail.Provider); provider != "" {
+		stats.Provider = provider
+	}
+	if providerKey := strings.TrimSpace(detail.ProviderKey); providerKey != "" {
+		stats.ProviderKey = providerKey
+	}
+	if clientAPIKey := strings.TrimSpace(detail.ClientAPIKey); clientAPIKey != "" {
+		if stats.ClientAPIKeys == nil {
+			stats.ClientAPIKeys = make(map[string]struct{})
+		}
+		stats.ClientAPIKeys[clientAPIKey] = struct{}{}
+	}
 }
 
 func (s *RequestStatistics) updateAPIStats(stats *apiStats, model string, detail RequestDetail) {
@@ -241,6 +311,11 @@ func (s *RequestStatistics) Snapshot() StatisticsSnapshot {
 	result.APIs = make(map[string]APISnapshot, len(s.apis))
 	for apiName, stats := range s.apis {
 		apiSnapshot := APISnapshot{
+			AuthID:        stats.AuthID,
+			AuthLabel:     stats.AuthLabel,
+			Provider:      stats.Provider,
+			ProviderKey:   stats.ProviderKey,
+			ClientAPIKeys: sortedClientAPIKeys(stats.ClientAPIKeys),
 			TotalRequests: stats.TotalRequests,
 			TotalTokens:   stats.TotalTokens,
 			Models:        make(map[string]ModelSnapshot, len(stats.Models)),
@@ -320,11 +395,15 @@ func (s *RequestStatistics) MergeSnapshot(snapshot StatisticsSnapshot) MergeResu
 		}
 		stats, ok := s.apis[apiName]
 		if !ok || stats == nil {
-			stats = &apiStats{Models: make(map[string]*modelStats)}
+			stats = &apiStats{
+				ClientAPIKeys: make(map[string]struct{}),
+				Models:        make(map[string]*modelStats),
+			}
 			s.apis[apiName] = stats
 		} else if stats.Models == nil {
 			stats.Models = make(map[string]*modelStats)
 		}
+		s.applySnapshotMeta(stats, apiSnapshot)
 		for modelName, modelSnapshot := range apiSnapshot.Models {
 			modelName = strings.TrimSpace(modelName)
 			if modelName == "" {
@@ -335,13 +414,26 @@ func (s *RequestStatistics) MergeSnapshot(snapshot StatisticsSnapshot) MergeResu
 				if detail.Timestamp.IsZero() {
 					detail.Timestamp = time.Now()
 				}
+				if detail.AuthID == "" {
+					detail.AuthID = apiSnapshot.AuthID
+				}
+				if detail.AuthLabel == "" {
+					detail.AuthLabel = apiSnapshot.AuthLabel
+				}
+				if detail.Provider == "" {
+					detail.Provider = apiSnapshot.Provider
+				}
+				if detail.ProviderKey == "" {
+					detail.ProviderKey = apiSnapshot.ProviderKey
+				}
 				key := dedupKey(apiName, modelName, detail)
 				if _, exists := seen[key]; exists {
 					result.Skipped++
 					continue
 				}
 				seen[key] = struct{}{}
-				s.recordImported(apiName, modelName, stats, detail)
+				s.applyDetailMeta(stats, detail)
+				s.recordImported(modelName, stats, detail)
 				result.Added++
 			}
 		}
@@ -350,7 +442,7 @@ func (s *RequestStatistics) MergeSnapshot(snapshot StatisticsSnapshot) MergeResu
 	return result
 }
 
-func (s *RequestStatistics) recordImported(apiName, modelName string, stats *apiStats, detail RequestDetail) {
+func (s *RequestStatistics) recordImported(modelName string, stats *apiStats, detail RequestDetail) {
 	totalTokens := detail.Tokens.TotalTokens
 	if totalTokens < 0 {
 		totalTokens = 0
@@ -364,6 +456,7 @@ func (s *RequestStatistics) recordImported(apiName, modelName string, stats *api
 	}
 	s.totalTokens += totalTokens
 
+	s.applyDetailMeta(stats, detail)
 	s.updateAPIStats(stats, modelName, detail)
 
 	dayKey := detail.Timestamp.Format("2006-01-02")
@@ -379,12 +472,17 @@ func dedupKey(apiName, modelName string, detail RequestDetail) string {
 	timestamp := detail.Timestamp.UTC().Format(time.RFC3339Nano)
 	tokens := normaliseTokenStats(detail.Tokens)
 	return fmt.Sprintf(
-		"%s|%s|%s|%s|%s|%t|%d|%d|%d|%d|%d",
+		"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%t|%d|%d|%d|%d|%d",
 		apiName,
 		modelName,
 		timestamp,
 		detail.Source,
+		detail.AuthID,
 		detail.AuthIndex,
+		detail.AuthLabel,
+		detail.Provider,
+		detail.ProviderKey,
+		detail.ClientAPIKey,
 		detail.Failed,
 		tokens.InputTokens,
 		tokens.OutputTokens,
@@ -392,6 +490,22 @@ func dedupKey(apiName, modelName string, detail RequestDetail) string {
 		tokens.CachedTokens,
 		tokens.TotalTokens,
 	)
+}
+
+func resolveStatsKey(ctx context.Context, record coreusage.Record) string {
+	if authID := strings.TrimSpace(record.AuthID); authID != "" {
+		return authID
+	}
+	if authLabel := strings.TrimSpace(record.AuthLabel); authLabel != "" {
+		return "label:" + authLabel
+	}
+	if providerKey := strings.TrimSpace(record.ProviderKey); providerKey != "" {
+		if source := strings.TrimSpace(record.Source); source != "" {
+			return providerKey + ":" + source
+		}
+		return providerKey
+	}
+	return resolveAPIIdentifier(ctx, record)
 }
 
 func resolveAPIIdentifier(ctx context.Context, record coreusage.Record) string {
@@ -413,10 +527,69 @@ func resolveAPIIdentifier(ctx context.Context, record coreusage.Record) string {
 			}
 		}
 	}
+	if authLabel := strings.TrimSpace(record.AuthLabel); authLabel != "" {
+		return authLabel
+	}
+	if providerKey := strings.TrimSpace(record.ProviderKey); providerKey != "" {
+		return providerKey
+	}
 	if record.Provider != "" {
 		return record.Provider
 	}
 	return "unknown"
+}
+
+func (s *RequestStatistics) applySnapshotMeta(stats *apiStats, snapshot APISnapshot) {
+	if stats == nil {
+		return
+	}
+	if authID := strings.TrimSpace(snapshot.AuthID); authID != "" {
+		stats.AuthID = authID
+	}
+	if authLabel := strings.TrimSpace(snapshot.AuthLabel); authLabel != "" {
+		stats.AuthLabel = authLabel
+	}
+	if provider := strings.TrimSpace(snapshot.Provider); provider != "" {
+		stats.Provider = provider
+	}
+	if providerKey := strings.TrimSpace(snapshot.ProviderKey); providerKey != "" {
+		stats.ProviderKey = providerKey
+	}
+	if len(snapshot.ClientAPIKeys) == 0 {
+		return
+	}
+	if stats.ClientAPIKeys == nil {
+		stats.ClientAPIKeys = make(map[string]struct{}, len(snapshot.ClientAPIKeys))
+	}
+	for _, clientAPIKey := range snapshot.ClientAPIKeys {
+		if trimmed := strings.TrimSpace(clientAPIKey); trimmed != "" {
+			stats.ClientAPIKeys[trimmed] = struct{}{}
+		}
+	}
+}
+
+func sortedClientAPIKeys(keys map[string]struct{}) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	sorted := make([]string, 0, len(keys))
+	for clientAPIKey := range keys {
+		if trimmed := strings.TrimSpace(clientAPIKey); trimmed != "" {
+			sorted = append(sorted, trimmed)
+		}
+	}
+	sort.Strings(sorted)
+	if len(sorted) == 0 {
+		return nil
+	}
+	return sorted
+}
+
+func clientAPIKeyFromRecord(record coreusage.Record) string {
+	if clientAPIKey := strings.TrimSpace(record.ClientAPIKey); clientAPIKey != "" {
+		return clientAPIKey
+	}
+	return strings.TrimSpace(record.APIKey)
 }
 
 func resolveSuccess(ctx context.Context) bool {

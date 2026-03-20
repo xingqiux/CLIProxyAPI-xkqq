@@ -335,6 +335,12 @@ type ClaudeKey struct {
 	// Prefix optionally namespaces models for this credential (e.g., "teamA/claude-sonnet-4").
 	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
 
+	// Label is an optional human-friendly name for the configured provider instance.
+	Label string `yaml:"label,omitempty" json:"label,omitempty"`
+
+	// Note stores operator-facing remarks about this provider instance.
+	Note string `yaml:"note,omitempty" json:"note,omitempty"`
+
 	// BaseURL is the base URL for the Claude API endpoint.
 	// If empty, the default Claude API URL will be used.
 	BaseURL string `yaml:"base-url" json:"base-url"`
@@ -383,6 +389,12 @@ type CodexKey struct {
 	// Prefix optionally namespaces models for this credential (e.g., "teamA/gpt-5-codex").
 	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
 
+	// Label is an optional human-friendly name for the configured provider instance.
+	Label string `yaml:"label,omitempty" json:"label,omitempty"`
+
+	// Note stores operator-facing remarks about this provider instance.
+	Note string `yaml:"note,omitempty" json:"note,omitempty"`
+
 	// BaseURL is the base URL for the Codex API endpoint.
 	// If empty, the default Codex API URL will be used.
 	BaseURL string `yaml:"base-url" json:"base-url"`
@@ -430,6 +442,12 @@ type GeminiKey struct {
 
 	// Prefix optionally namespaces models for this credential (e.g., "teamA/gemini-3-pro-preview").
 	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+
+	// Label is an optional human-friendly name for the configured provider instance.
+	Label string `yaml:"label,omitempty" json:"label,omitempty"`
+
+	// Note stores operator-facing remarks about this provider instance.
+	Note string `yaml:"note,omitempty" json:"note,omitempty"`
 
 	// BaseURL optionally overrides the Gemini API endpoint.
 	BaseURL string `yaml:"base-url,omitempty" json:"base-url,omitempty"`
@@ -492,6 +510,12 @@ type OpenAICompatibility struct {
 type OpenAICompatibilityAPIKey struct {
 	// APIKey is the authentication key for accessing the external API services.
 	APIKey string `yaml:"api-key" json:"api-key"`
+
+	// Label is an optional human-friendly name for the configured provider instance.
+	Label string `yaml:"label,omitempty" json:"label,omitempty"`
+
+	// Note stores operator-facing remarks about this provider instance.
+	Note string `yaml:"note,omitempty" json:"note,omitempty"`
 
 	// ProxyURL overrides the global proxy setting for this API key if provided.
 	ProxyURL string `yaml:"proxy-url,omitempty" json:"proxy-url,omitempty"`
@@ -781,6 +805,12 @@ func (cfg *Config) SanitizeOpenAICompatibility() {
 		e.Prefix = normalizeModelPrefix(e.Prefix)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.Headers = NormalizeHeaders(e.Headers)
+		for j := range e.APIKeyEntries {
+			e.APIKeyEntries[j].APIKey = strings.TrimSpace(e.APIKeyEntries[j].APIKey)
+			e.APIKeyEntries[j].Label = strings.TrimSpace(e.APIKeyEntries[j].Label)
+			e.APIKeyEntries[j].Note = strings.TrimSpace(e.APIKeyEntries[j].Note)
+			e.APIKeyEntries[j].ProxyURL = strings.TrimSpace(e.APIKeyEntries[j].ProxyURL)
+		}
 		if e.BaseURL == "" {
 			// Skip providers with no base-url; treated as removed
 			continue
@@ -800,6 +830,8 @@ func (cfg *Config) SanitizeCodexKeys() {
 	for i := range cfg.CodexKey {
 		e := cfg.CodexKey[i]
 		e.Prefix = normalizeModelPrefix(e.Prefix)
+		e.Label = strings.TrimSpace(e.Label)
+		e.Note = strings.TrimSpace(e.Note)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.Headers = NormalizeHeaders(e.Headers)
 		e.ExcludedModels = NormalizeExcludedModels(e.ExcludedModels)
@@ -819,6 +851,8 @@ func (cfg *Config) SanitizeClaudeKeys() {
 	for i := range cfg.ClaudeKey {
 		entry := &cfg.ClaudeKey[i]
 		entry.Prefix = normalizeModelPrefix(entry.Prefix)
+		entry.Label = strings.TrimSpace(entry.Label)
+		entry.Note = strings.TrimSpace(entry.Note)
 		entry.Headers = NormalizeHeaders(entry.Headers)
 		entry.ExcludedModels = NormalizeExcludedModels(entry.ExcludedModels)
 	}
@@ -839,6 +873,8 @@ func (cfg *Config) SanitizeGeminiKeys() {
 			continue
 		}
 		entry.Prefix = normalizeModelPrefix(entry.Prefix)
+		entry.Label = strings.TrimSpace(entry.Label)
+		entry.Note = strings.TrimSpace(entry.Note)
 		entry.BaseURL = strings.TrimSpace(entry.BaseURL)
 		entry.ProxyURL = strings.TrimSpace(entry.ProxyURL)
 		entry.Headers = NormalizeHeaders(entry.Headers)

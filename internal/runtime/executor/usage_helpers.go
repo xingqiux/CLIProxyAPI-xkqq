@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/tidwall/gjson"
@@ -16,28 +17,32 @@ import (
 )
 
 type usageReporter struct {
-	provider    string
-	model       string
-	authID      string
-	authIndex   string
-	apiKey      string
-	source      string
-	requestedAt time.Time
-	once        sync.Once
+	provider     string
+	providerKey  string
+	model        string
+	authID       string
+	authIndex    string
+	authLabel    string
+	clientAPIKey string
+	source       string
+	requestedAt  time.Time
+	once         sync.Once
 }
 
 func newUsageReporter(ctx context.Context, provider, model string, auth *cliproxyauth.Auth) *usageReporter {
-	apiKey := apiKeyFromContext(ctx)
+	clientAPIKey := apiKeyFromContext(ctx)
 	reporter := &usageReporter{
-		provider:    provider,
-		model:       model,
-		requestedAt: time.Now(),
-		apiKey:      apiKey,
-		source:      resolveUsageSource(auth, apiKey),
+		provider:     provider,
+		providerKey:  resolveProviderKey(auth, provider),
+		model:        model,
+		requestedAt:  time.Now(),
+		clientAPIKey: clientAPIKey,
+		source:       resolveUsageSource(auth, clientAPIKey),
 	}
 	if auth != nil {
 		reporter.authID = auth.ID
 		reporter.authIndex = auth.EnsureIndex()
+		reporter.authLabel = strings.TrimSpace(auth.Label)
 	}
 	return reporter
 }
@@ -74,15 +79,18 @@ func (r *usageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 	}
 	r.once.Do(func() {
 		usage.PublishRecord(ctx, usage.Record{
-			Provider:    r.provider,
-			Model:       r.model,
-			Source:      r.source,
-			APIKey:      r.apiKey,
-			AuthID:      r.authID,
-			AuthIndex:   r.authIndex,
-			RequestedAt: r.requestedAt,
-			Failed:      failed,
-			Detail:      detail,
+			Provider:     r.provider,
+			ProviderKey:  r.providerKey,
+			Model:        r.model,
+			Source:       r.source,
+			APIKey:       r.clientAPIKey,
+			ClientAPIKey: r.clientAPIKey,
+			AuthID:       r.authID,
+			AuthIndex:    r.authIndex,
+			AuthLabel:    r.authLabel,
+			RequestedAt:  r.requestedAt,
+			Failed:       failed,
+			Detail:       detail,
 		})
 	})
 }
@@ -97,15 +105,18 @@ func (r *usageReporter) ensurePublished(ctx context.Context) {
 	}
 	r.once.Do(func() {
 		usage.PublishRecord(ctx, usage.Record{
-			Provider:    r.provider,
-			Model:       r.model,
-			Source:      r.source,
-			APIKey:      r.apiKey,
-			AuthID:      r.authID,
-			AuthIndex:   r.authIndex,
-			RequestedAt: r.requestedAt,
-			Failed:      false,
-			Detail:      usage.Detail{},
+			Provider:     r.provider,
+			ProviderKey:  r.providerKey,
+			Model:        r.model,
+			Source:       r.source,
+			APIKey:       r.clientAPIKey,
+			ClientAPIKey: r.clientAPIKey,
+			AuthID:       r.authID,
+			AuthIndex:    r.authIndex,
+			AuthLabel:    r.authLabel,
+			RequestedAt:  r.requestedAt,
+			Failed:       false,
+			Detail:       usage.Detail{},
 		})
 	})
 }
@@ -133,6 +144,14 @@ func apiKeyFromContext(ctx context.Context) string {
 
 func resolveUsageSource(auth *cliproxyauth.Auth, ctxAPIKey string) string {
 	if auth != nil {
+		if label := strings.TrimSpace(auth.Label); label != "" {
+			return label
+		}
+		if auth.Attributes != nil {
+			if source := strings.TrimSpace(auth.Attributes["source"]); source != "" {
+				return source
+			}
+		}
 		provider := strings.TrimSpace(auth.Provider)
 		if strings.EqualFold(provider, "gemini-cli") {
 			if id := strings.TrimSpace(auth.ID); id != "" {
@@ -153,7 +172,7 @@ func resolveUsageSource(auth *cliproxyauth.Auth, ctxAPIKey string) string {
 				}
 			}
 		}
-		if _, value := auth.AccountInfo(); value != "" {
+		if accountType, value := auth.AccountInfo(); value != "" && !strings.EqualFold(accountType, "api_key") {
 			return strings.TrimSpace(value)
 		}
 		if auth.Metadata != nil {
@@ -163,16 +182,34 @@ func resolveUsageSource(auth *cliproxyauth.Auth, ctxAPIKey string) string {
 				}
 			}
 		}
-		if auth.Attributes != nil {
-			if key := strings.TrimSpace(auth.Attributes["api_key"]); key != "" {
-				return key
-			}
+		if idx := strings.TrimSpace(auth.EnsureIndex()); idx != "" {
+			return idx
+		}
+		if id := strings.TrimSpace(auth.ID); id != "" {
+			return id
+		}
+		if providerKey := resolveProviderKey(auth, ""); providerKey != "" {
+			return providerKey
 		}
 	}
 	if trimmed := strings.TrimSpace(ctxAPIKey); trimmed != "" {
-		return trimmed
+		return util.HideAPIKey(trimmed)
 	}
 	return ""
+}
+
+func resolveProviderKey(auth *cliproxyauth.Auth, fallback string) string {
+	if auth != nil {
+		if auth.Attributes != nil {
+			if providerKey := strings.TrimSpace(auth.Attributes["provider_key"]); providerKey != "" {
+				return providerKey
+			}
+		}
+		if provider := strings.TrimSpace(auth.Provider); provider != "" {
+			return provider
+		}
+	}
+	return strings.TrimSpace(fallback)
 }
 
 func parseCodexUsage(data []byte) (usage.Detail, bool) {

@@ -20,6 +20,12 @@ type VertexCompatKey struct {
 	// Prefix optionally namespaces model aliases for this credential (e.g., "teamA/vertex-pro").
 	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
 
+	// Label is an optional human-friendly name for the configured provider instance.
+	Label string `yaml:"label,omitempty" json:"label,omitempty"`
+
+	// Note stores operator-facing remarks about this provider instance.
+	Note string `yaml:"note,omitempty" json:"note,omitempty"`
+
 	// BaseURL optionally overrides the Vertex-compatible API endpoint.
 	// The executor will append "/v1/publishers/google/models/{model}:action" to this.
 	// When empty, requests fall back to the default Vertex API base URL.
@@ -70,6 +76,8 @@ func (cfg *Config) SanitizeVertexCompatKeys() {
 			continue
 		}
 		entry.Prefix = normalizeModelPrefix(entry.Prefix)
+		entry.Label = strings.TrimSpace(entry.Label)
+		entry.Note = strings.TrimSpace(entry.Note)
 		entry.BaseURL = strings.TrimSpace(entry.BaseURL)
 		entry.ProxyURL = strings.TrimSpace(entry.ProxyURL)
 		entry.Headers = NormalizeHeaders(entry.Headers)

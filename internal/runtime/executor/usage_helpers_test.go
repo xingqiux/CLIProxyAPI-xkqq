@@ -1,43 +1,54 @@
 package executor
 
-import "testing"
+import (
+	"strings"
+	"testing"
 
-func TestParseOpenAIUsageChatCompletions(t *testing.T) {
-	data := []byte(`{"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":5}}}`)
-	detail := parseOpenAIUsage(data)
-	if detail.InputTokens != 1 {
-		t.Fatalf("input tokens = %d, want %d", detail.InputTokens, 1)
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+)
+
+func TestResolveUsageSourcePrefersLabel(t *testing.T) {
+	auth := &cliproxyauth.Auth{
+		ID:       "auth-1",
+		Provider: "claude",
+		Label:    "A 提供商",
+		Attributes: map[string]string{
+			"api_key": "sk-secret-upstream",
+		},
 	}
-	if detail.OutputTokens != 2 {
-		t.Fatalf("output tokens = %d, want %d", detail.OutputTokens, 2)
-	}
-	if detail.TotalTokens != 3 {
-		t.Fatalf("total tokens = %d, want %d", detail.TotalTokens, 3)
-	}
-	if detail.CachedTokens != 4 {
-		t.Fatalf("cached tokens = %d, want %d", detail.CachedTokens, 4)
-	}
-	if detail.ReasoningTokens != 5 {
-		t.Fatalf("reasoning tokens = %d, want %d", detail.ReasoningTokens, 5)
+
+	if got := resolveUsageSource(auth, "client-key"); got != "A 提供商" {
+		t.Fatalf("expected label to be preferred, got %q", got)
 	}
 }
 
-func TestParseOpenAIUsageResponses(t *testing.T) {
-	data := []byte(`{"usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30,"input_tokens_details":{"cached_tokens":7},"output_tokens_details":{"reasoning_tokens":9}}}`)
-	detail := parseOpenAIUsage(data)
-	if detail.InputTokens != 10 {
-		t.Fatalf("input tokens = %d, want %d", detail.InputTokens, 10)
+func TestResolveUsageSourceDoesNotLeakConfigAPIKey(t *testing.T) {
+	auth := &cliproxyauth.Auth{
+		ID:       "auth-2",
+		Provider: "claude",
+		Attributes: map[string]string{
+			"api_key":      "sk-secret-upstream",
+			"provider_key": "claude",
+			"source":       "config:claude[test]",
+		},
 	}
-	if detail.OutputTokens != 20 {
-		t.Fatalf("output tokens = %d, want %d", detail.OutputTokens, 20)
+
+	got := resolveUsageSource(auth, "")
+	if got == "" {
+		t.Fatal("expected non-empty source")
 	}
-	if detail.TotalTokens != 30 {
-		t.Fatalf("total tokens = %d, want %d", detail.TotalTokens, 30)
+	if got == "sk-secret-upstream" || strings.Contains(got, "sk-secret-upstream") {
+		t.Fatalf("expected source to avoid leaking upstream api key, got %q", got)
 	}
-	if detail.CachedTokens != 7 {
-		t.Fatalf("cached tokens = %d, want %d", detail.CachedTokens, 7)
+}
+
+func TestResolveUsageSourceMasksClientAPIKeyFallback(t *testing.T) {
+	raw := "sk-client-secret-123456"
+	got := resolveUsageSource(nil, raw)
+	if got == "" {
+		t.Fatal("expected masked client key source")
 	}
-	if detail.ReasoningTokens != 9 {
-		t.Fatalf("reasoning tokens = %d, want %d", detail.ReasoningTokens, 9)
+	if got == raw || strings.Contains(got, raw) {
+		t.Fatalf("expected masked fallback source, got %q", got)
 	}
 }

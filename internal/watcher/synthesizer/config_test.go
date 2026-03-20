@@ -225,6 +225,71 @@ func TestConfigSynthesizer_ClaudeKeys_SkipsEmptyAndHeaders(t *testing.T) {
 	}
 }
 
+func TestConfigSynthesizer_UsesConfiguredLabelsAndNotes(t *testing.T) {
+	synth := NewConfigSynthesizer()
+	ctx := &SynthesisContext{
+		Config: &config.Config{
+			GeminiKey: []config.GeminiKey{
+				{APIKey: "gem-key", Label: "Gemini A", Note: "main gemini"},
+			},
+			OpenAICompatibility: []config.OpenAICompatibility{
+				{
+					Name:    "OpenRouter",
+					BaseURL: "https://openrouter.ai/api/v1",
+					APIKeyEntries: []config.OpenAICompatibilityAPIKey{
+						{APIKey: "or-key", Label: "OpenRouter B", Note: "backup compat"},
+					},
+				},
+			},
+			VertexCompatAPIKey: []config.VertexCompatKey{
+				{APIKey: "vertex-key", Label: "Vertex C", Note: "vertex path"},
+			},
+		},
+		Now:         time.Now(),
+		IDGenerator: NewStableIDGenerator(),
+	}
+
+	auths, err := synth.Synthesize(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(auths) != 3 {
+		t.Fatalf("expected 3 auths, got %d", len(auths))
+	}
+
+	byProvider := make(map[string]*coreauth.Auth, len(auths))
+	for _, auth := range auths {
+		byProvider[auth.Provider] = auth
+	}
+
+	if got := byProvider["gemini"].Label; got != "Gemini A" {
+		t.Fatalf("expected gemini label to be configured value, got %q", got)
+	}
+	if got := byProvider["gemini"].Attributes["note"]; got != "main gemini" {
+		t.Fatalf("expected gemini note to be propagated, got %q", got)
+	}
+	if got := byProvider["gemini"].Attributes["provider_key"]; got != "gemini" {
+		t.Fatalf("expected gemini provider_key, got %q", got)
+	}
+
+	if got := byProvider["openrouter"].Label; got != "OpenRouter B" {
+		t.Fatalf("expected openrouter label to come from api-key entry, got %q", got)
+	}
+	if got := byProvider["openrouter"].Attributes["note"]; got != "backup compat" {
+		t.Fatalf("expected openrouter note to be propagated, got %q", got)
+	}
+	if got := byProvider["openrouter"].Attributes["provider_key"]; got != "openrouter" {
+		t.Fatalf("expected openrouter provider_key, got %q", got)
+	}
+
+	if got := byProvider["vertex"].Label; got != "Vertex C" {
+		t.Fatalf("expected vertex label to be configured value, got %q", got)
+	}
+	if got := byProvider["vertex"].Attributes["note"]; got != "vertex path" {
+		t.Fatalf("expected vertex note to be propagated, got %q", got)
+	}
+}
+
 func TestConfigSynthesizer_CodexKeys(t *testing.T) {
 	synth := NewConfigSynthesizer()
 	ctx := &SynthesisContext{
